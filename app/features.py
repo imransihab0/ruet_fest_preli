@@ -9,6 +9,7 @@ import math
 
 from .rules.keywords import EVENT_FIELDS, FEATURES, MISSING, MONEY_IN, OUT4
 from .rules.ops import absent, apply_op
+from .session import DHAKA
 
 # key name -> dotted path on the event
 KEY_PATHS = {
@@ -134,7 +135,10 @@ def compute_builtin(name, event, night):
     if name == "txn.hour":
         if not money_out:
             return MISSING
-        return event["_dt"].hour
+        # "The hour a clock in Dhaka showed", so normalise rather than trust
+        # the timestamp's own offset - and stay consistent with the Dhaka hour
+        # that analyst hold capacity is counted in.
+        return event["_dt"].astimezone(DHAKA).hour
 
     if name == "txn.geo_is_home":
         if not money_out:
@@ -172,7 +176,8 @@ def compute_builtin(name, event, night):
         except Exception:
             return MISSING
         import datetime
-        today = event["_dt"].date()
+        # "counted on a calendar in Dhaka"
+        today = event["_dt"].astimezone(DHAKA).date()
         return (today - datetime.date(y, m, d)).days
 
     if name == "counterparty.confirmed_fraud":

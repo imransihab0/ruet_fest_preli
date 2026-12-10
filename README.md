@@ -94,6 +94,9 @@ Per the organisers' clarification, when more than one rule matches:
    verdict on a TRANSFER confirms its payee for the rest of the night whatever
    was decided about that transfer.
 8. **Window is `[t-W, t]` inclusive, on `ts`** - never `received_at`.
+   `txn.hour`, `counterparty.first_seen_days` and the hold-capacity hour are
+   all normalised to Dhaka rather than trusting a timestamp's own offset, so
+   they can never disagree with each other.
 9. **`received_at` is excluded from the idempotency hash.** The organisers
    confirmed a duplicate is the same `session_id`, `seq` and payload *except*
    that `received_at` may differ.
@@ -123,6 +126,7 @@ tools/
   test_edges.py        parser trap cases and adversarial conventions (22 cases)
   test_severity.py     several matched rules: strictest wins, reason filtering
   test_scenario.py     two concurrent nights of realistic fraud, end to end
+  test_facts.py        built-in facts: applicability, Dhaka clock, arithmetic
   test_messy.py        duplicates, stale seqs, gaps, 30-way concurrency, validation
   test_ledger.py       holds, capacity, freeze, verdicts, INTERNAL credit
   keepalive.sh         pings /health so a free instance never sleeps
