@@ -6,9 +6,12 @@ semantics and the evaluator without involving the compiler, so a failure here
 is an engine bug rather than a translation bug.
 """
 import json
+import os
 import sys
 
-sys.path.insert(0, ".")
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
 
 from app.rules.evaluate import evaluate
 from app.session import Night, parse_ts
@@ -34,7 +37,8 @@ R2 = {
     ],
 }
 
-night0 = json.load(open("spec/problem_set/Night_Watch_Night_0.json"))
+night0 = json.load(open(os.path.join(ROOT, "fixtures",
+                                     "Night_Watch_Night_0.json")))
 events = [d["event"] for d in night0["deliveries"]]
 by_seq = {e["seq"]: e for e in events}
 

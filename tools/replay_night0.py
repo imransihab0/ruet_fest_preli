@@ -6,14 +6,19 @@ those deliveries go out concurrently with a small stagger, the way the grader
 sends them.
 """
 import json
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_NIGHT = os.path.join(os.path.dirname(HERE), "fixtures",
+                             "Night_Watch_Night_0.json")
+
 BASE = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8099"
-NIGHT = sys.argv[1] if len(sys.argv) > 1 else "spec/problem_set/Night_Watch_Night_0.json"
+NIGHT = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_NIGHT
 
 GRADED = ("decision", "reason_codes", "matched_rules", "actions", "balance_after")
 
