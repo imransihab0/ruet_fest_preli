@@ -104,8 +104,11 @@ def F(fraud, sim, new, small):
 
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [],
        "actions": []}
-A = "S-ODD-A"
-B = "S-ODD-B"
+# A fresh session id per run: reusing one would hit the stored responses of a
+# previous run, and that night's already-compiled ruleset.
+RUN = os.environ.get("NW_RUN_ID") or str(int(time.time()))
+A = "S-ODD-A-" + RUN
+B = "S-ODD-B-" + RUN
 
 CFG_A = {"night_start": T(22, 0), "night_end": "2026-12-11T04:00:00+06:00",
          "hold_capacity_per_hour": 1, "gap_timeout_ms": 1500,

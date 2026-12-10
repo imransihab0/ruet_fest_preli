@@ -122,6 +122,7 @@ tools/
   test_parser.py       conventions + all three Night 0 wordings (21 cases)
   test_edges.py        parser trap cases and adversarial conventions (22 cases)
   test_severity.py     several matched rules: strictest wins, reason filtering
+  test_scenario.py     two concurrent nights of realistic fraud, end to end
   test_messy.py        duplicates, stale seqs, gaps, 30-way concurrency, validation
   test_ledger.py       holds, capacity, freeze, verdicts, INTERNAL credit
   keepalive.sh         pings /health so a free instance never sleeps
