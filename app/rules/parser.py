@@ -492,14 +492,19 @@ def parse_leaf(text):
         if fact is not None:
             return {"fact": fact, "op": "eq", "value": m.group(1)}
 
-    fact = resolve_fact(text, want_bool=True)
-    if fact is None:
-        return None
-    if fact in BOOL_FACTS:
-        return {"fact": fact, "op": "eq", "value": True}
-    value, found = _enum_value(fact, text)
-    if found:
-        return {"fact": fact, "op": "eq", "value": value}
+    # A clause with no operator phrase at all can only be a bare boolean, and
+    # only on strong evidence. Guessing here is the worst outcome available: a
+    # confidently wrong leaf looks like success, so tier 2 never gets a chance
+    # to read the text properly. Returning None hands it on instead.
+    ranked = rank_all(text, 4)
+    if ranked and ranked[0][0] >= MIN_SCORE_WITH_ALIEN and ranked[0][1] in BOOL_FACTS:
+        return {"fact": ranked[0][1], "op": "eq", "value": True}
+
+    fact = resolve_fact(text)
+    if fact is not None:
+        value, found = _enum_value(fact, text)
+        if found:
+            return {"fact": fact, "op": "eq", "value": value}
     return None
 
 

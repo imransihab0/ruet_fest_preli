@@ -121,7 +121,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 
 No API key is required. To enable the optional tier-2 fallback, set
 `GROQ_API_KEY`. `NW_MODEL` and `NW_LLM_BASE_URL` default to
-`llama-3.3-70b-versatile` on `https://api.groq.com/openai/v1`; any
+`openai/gpt-oss-120b` on `https://api.groq.com/openai/v1`; any
 OpenAI-compatible provider works by changing those two.
 
 One worker is required: night state is in memory, and a second worker would

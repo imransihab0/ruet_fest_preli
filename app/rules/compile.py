@@ -34,9 +34,11 @@ from .keywords import DECISIONS, OPERATORS, REASONS
 from .parser import parse_rule_text
 from .retrieve import table_for
 
-MODEL = os.environ.get("NW_MODEL", "llama-3.3-70b-versatile")
+MODEL = os.environ.get("NW_MODEL", "openai/gpt-oss-120b")
 BASE_URL = os.environ.get("NW_LLM_BASE_URL", "https://api.groq.com/openai/v1")
-COMPILE_TIMEOUT = float(os.environ.get("NW_COMPILE_TIMEOUT", "5.5"))
+# Measured: gpt-oss-120b translates one rule in ~5 s, so the budget has to
+# leave room for that while staying inside the grader's 8 s request limit.
+COMPILE_TIMEOUT = float(os.environ.get("NW_COMPILE_TIMEOUT", "6.5"))
 MAX_DEPTH = 5
 
 _cache = {}        # text -> compiled body {"when","then","stop"}
@@ -248,61 +250,71 @@ async def _ask(client, texts, rules, feedback=None):
     return resp.choices[0].message.content or ""
 
 
-async def _compile_with_model(rules):
-    """Compile every uncached rule of a ruleset in one call. Returns id->body.
-
-    COMPILE_TIMEOUT is an overall budget across both attempts, not per attempt,
-    so a retry can never push the request past the grader's 8 s limit.
-    """
-    client = _get_client()
-    if client is None:
+def _body_of(item):
+    """Validate one returned rule and normalise it, or return None."""
+    if not isinstance(item, dict) or "id" not in item:
         return None
+    if validate_body(item) is not None:
+        return None
+    return {
+        "when": item["when"],
+        "then": {
+            "decision": item["then"]["decision"],
+            "reason": item["then"]["reason"],
+            "freeze": bool(item["then"].get("freeze", False)),
+        },
+        "stop": bool(item["stop"]),
+    }
 
+
+async def _compile_one(client, rule, deadline):
+    """Translate a single rule, retrying once if time allows."""
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + COMPILE_TIMEOUT
-
-    texts = [r["text"] for r in rules]
     feedback = None
-    for attempt in range(2):
+    for _ in range(2):
         left = deadline - loop.time()
         if left < 0.5:
             return None
         try:
             raw = await asyncio.wait_for(
-                _ask(client, texts, rules, feedback), timeout=left)
+                _ask(client, [rule["text"]], [rule], feedback), timeout=left)
         except Exception:
             return None
 
         parsed = _extract_json(raw)
-        if not isinstance(parsed, list):
+        if not isinstance(parsed, list) or not parsed:
             feedback = 'the answer was not {"rules": [...]}'
             continue
-
-        by_id = {}
-        problem = None
         for item in parsed:
-            if not isinstance(item, dict) or "id" not in item:
-                problem = "every element needs an id"
-                break
-            err = validate_body(item)
-            if err:
-                problem = "rule %s: %s" % (item.get("id"), err)
-                break
-            by_id[item["id"]] = {
-                "when": item["when"],
-                "then": {
-                    "decision": item["then"]["decision"],
-                    "reason": item["then"]["reason"],
-                    "freeze": bool(item["then"].get("freeze", False)),
-                },
-                "stop": bool(item["stop"]),
-            }
-
-        if problem is None and all(r["id"] in by_id for r in rules):
-            return by_id
-        feedback = problem or "some rules were missing from the answer"
-
+            body = _body_of(item)
+            if body is not None:
+                return body
+        feedback = "the rule did not validate; check operators and enum values"
     return None
+
+
+async def _compile_with_model(rules):
+    """Compile the rules the parser could not read. Returns id->body.
+
+    One request per rule, issued concurrently: a batched call costs ~5 s per
+    rule and several rules would exceed the grader's 8 s limit, while in
+    parallel the whole set costs about as much as the slowest single rule.
+    COMPILE_TIMEOUT is an overall budget, so a retry can never overrun it.
+    """
+    client = _get_client()
+    if client is None:
+        return None
+
+    deadline = asyncio.get_running_loop().time() + COMPILE_TIMEOUT
+    results = await asyncio.gather(
+        *[_compile_one(client, r, deadline) for r in rules],
+        return_exceptions=True)
+
+    by_id = {}
+    for rule, body in zip(rules, results):
+        if isinstance(body, dict):
+            by_id[rule["id"]] = body
+    return by_id or None
 
 
 NEVER = {"when": {"any": []},                      # an empty any is always false
