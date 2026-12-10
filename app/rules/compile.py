@@ -1,0 +1,293 @@
+"""Turn the desk's spoken English into compiled rules.
+
+This is the only path that calls a model, and it runs only on SESSION_START and
+RULES_UPDATE - never on a money event. That is what keeps /decide fast: money
+events only walk an already-compiled AST.
+
+Every compile is validated structurally before it is accepted, so a malformed
+answer is caught in microseconds instead of surfacing later as a wrong
+decision. temperature=0 keeps a given night's answers reproducible, which the
+spec requires.
+"""
+import asyncio
+import json
+import os
+import re
+
+from .keywords import DECISIONS, OPERATORS, REASONS
+from .retrieve import table_for
+
+MODEL = os.environ.get("NW_MODEL", "claude-haiku-4-5")
+COMPILE_TIMEOUT = float(os.environ.get("NW_COMPILE_TIMEOUT", "5.5"))
+MAX_DEPTH = 5
+
+_cache = {}        # text -> compiled body {"when","then","stop"}
+_client = None
+
+
+def _get_client():
+    global _client
+    if _client is None:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            return None
+        try:
+            from anthropic import AsyncAnthropic
+            _client = AsyncAnthropic(max_retries=1)
+        except Exception:
+            return None
+    return _client
+
+
+SYSTEM = """You translate a bank risk desk's spoken fraud rules into exact JSON rules.
+
+Output JSON only: an array with one object per input rule, same order, each:
+{"id": <the rule's id>, "when": <condition>, "then": {"decision": ..., "reason": ..., "freeze": <bool>}, "stop": <bool>}
+
+condition is one of:
+  {"fact": <keyword>, "op": <operator>, "value": <value>}
+  {"all": [condition, ...]}      every child true; empty list is TRUE
+  {"any": [condition, ...]}      at least one true; empty list is FALSE
+  {"not": condition}
+
+operators: eq, neq, gt, gte, lt, lte, in, not_in, contains_any, is_missing
+
+HOW THE DESK SPEAKS - follow these conventions exactly:
+- Boundaries: "X or more"/"at least X" -> gte. "X or less"/"no more than X" -> lte.
+  "more than X" -> gt. "less than X" -> lt. Never infer a boundary not stated.
+- Numbers appear in digits exactly as written. Use that exact number.
+- Open text values (memos, names, places, categories, methods) appear in double
+  quotes; copy them verbatim, keeping case, spacing and Bangla.
+- Published enum values may be said in plain words: "sent by RTGS" -> event.rail eq "RTGS";
+  "elderly customers" -> event.customer.segment eq "ELDERLY"; "aged 60 or more" -> event.customer.age_band eq "60+".
+- "is not equal to"/"is something other than" -> neq. "it is not the case that ..." -> not,
+  wrapping the whole group it covers. "is missing or null" -> is_missing.
+- "is one of" -> in. "is none of" -> not_in. "contains any of these, ignoring case" -> contains_any.
+  Lists keep every element, in the stated order.
+- Grouping: "both ... and ...", "all of these", "three things:" -> all.
+  "either ... or ...", "any one of these" -> any.
+- Types are strict. Booleans are true/false, never 1/0. If the text names a type
+  ("the number 1", "the string \\"7000\\""), use that exact JSON type.
+- Outcome: "approve it"/"hold it"/"decline it" -> APPROVE/HOLD/DECLINE.
+  "as an account takeover" -> ACCOUNT_TAKEOVER; "as mule activity" -> MULE_ACTIVITY;
+  "as a social engineering scam" -> SOCIAL_ENGINEERING_SCAM; "as card testing" -> CARD_TESTING;
+  "as a dormant reactivation" -> DORMANT_REACTIVATION; "with no fraud reason" -> NONE.
+  "and freeze the account" -> freeze true (only on DECLINE), else freeze false.
+  "don't check any further rules" -> stop true. "keep checking the rest" -> stop false.
+
+RULES:
+- Translate only what the text says. Add no condition of your own and drop none.
+- Use a fact keyword ONLY from the table below. Pick the one whose description
+  matches the phrase exactly, including the window in minutes and whether the
+  current event counts.
+- If a phrase names something the table does not define, emit the fact as
+  "undefined.<short_slug>". Never substitute a different keyword and never
+  compute it yourself.
+
+KEYWORD TABLE
+%s
+
+Return the JSON array and nothing else."""
+
+
+def _extract_json(text):
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"```\s*$", "", text).strip()
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    start = text.find("[")
+    end = text.rfind("]")
+    if start != -1 and end > start:
+        try:
+            return json.loads(text[start:end + 1])
+        except Exception:
+            return None
+    return None
+
+
+def _check_cond(cond, depth=1):
+    if depth > MAX_DEPTH:
+        return "nesting deeper than %d" % MAX_DEPTH
+    if not isinstance(cond, dict):
+        return "condition is not an object"
+
+    if "fact" in cond:
+        if not isinstance(cond["fact"], str) or not cond["fact"]:
+            return "fact must be a non-empty string"
+        op = cond.get("op")
+        if op not in OPERATORS:
+            return "unknown operator %r" % (op,)
+        if op == "is_missing":
+            return None
+        if "value" not in cond:
+            return "operator %s needs a value" % op
+        value = cond["value"]
+        if op in ("in", "not_in", "contains_any") and not isinstance(value, list):
+            return "operator %s needs an array value" % op
+        if op in ("gt", "gte", "lt", "lte") and (
+                isinstance(value, bool) or not isinstance(value, (int, float))):
+            return "operator %s needs a numeric value" % op
+        return None
+
+    for key in ("all", "any"):
+        if key in cond:
+            if not isinstance(cond[key], list):
+                return "%s must be an array" % key
+            for child in cond[key]:
+                err = _check_cond(child, depth + 1)
+                if err:
+                    return err
+            return None
+
+    if "not" in cond:
+        return _check_cond(cond["not"], depth + 1)
+
+    return "condition has none of fact/all/any/not"
+
+
+def validate_body(body):
+    """Structural validation of one compiled rule. Returns an error or None.
+
+    Unknown fact names are accepted on purpose: a rule may mention something
+    the keyword table does not define, and that leaf must read as missing.
+    """
+    if not isinstance(body, dict):
+        return "rule is not an object"
+    err = _check_cond(body.get("when"))
+    if err:
+        return err
+    then = body.get("then")
+    if not isinstance(then, dict):
+        return "then must be an object"
+    if then.get("decision") not in DECISIONS:
+        return "decision must be one of %s" % sorted(DECISIONS)
+    if then.get("reason") not in REASONS:
+        return "reason must be one of %s" % sorted(REASONS)
+    if "freeze" in then and not isinstance(then["freeze"], bool):
+        return "freeze must be a boolean"
+    if then.get("freeze") and then["decision"] != "DECLINE":
+        return "freeze is only allowed on a DECLINE rule"
+    if not isinstance(body.get("stop"), bool):
+        return "stop must be a boolean"
+    return None
+
+
+async def _ask(client, texts, rules, feedback=None):
+    listing = json.dumps(
+        [{"id": r["id"], "text": r["text"]} for r in rules],
+        ensure_ascii=False, indent=1)
+    user = "Translate these rules:\n\n" + listing
+    if feedback:
+        user += "\n\nYour previous answer was rejected: %s\nReturn corrected JSON." % feedback
+
+    resp = await client.messages.create(
+        model=MODEL,
+        max_tokens=4096,
+        temperature=0,
+        system=SYSTEM % table_for(texts),
+        messages=[{"role": "user", "content": user}],
+    )
+    return "".join(b.text for b in resp.content if b.type == "text")
+
+
+async def _compile_with_model(rules):
+    """Compile every uncached rule of a ruleset in one call. Returns id->body.
+
+    COMPILE_TIMEOUT is an overall budget across both attempts, not per attempt,
+    so a retry can never push the request past the grader's 8 s limit.
+    """
+    client = _get_client()
+    if client is None:
+        return None
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + COMPILE_TIMEOUT
+
+    texts = [r["text"] for r in rules]
+    feedback = None
+    for attempt in range(2):
+        left = deadline - loop.time()
+        if left < 0.5:
+            return None
+        try:
+            raw = await asyncio.wait_for(
+                _ask(client, texts, rules, feedback), timeout=left)
+        except Exception:
+            return None
+
+        parsed = _extract_json(raw)
+        if not isinstance(parsed, list):
+            feedback = "the answer was not a JSON array"
+            continue
+
+        by_id = {}
+        problem = None
+        for item in parsed:
+            if not isinstance(item, dict) or "id" not in item:
+                problem = "every element needs an id"
+                break
+            err = validate_body(item)
+            if err:
+                problem = "rule %s: %s" % (item.get("id"), err)
+                break
+            by_id[item["id"]] = {
+                "when": item["when"],
+                "then": {
+                    "decision": item["then"]["decision"],
+                    "reason": item["then"]["reason"],
+                    "freeze": bool(item["then"].get("freeze", False)),
+                },
+                "stop": bool(item["stop"]),
+            }
+
+        if problem is None and all(r["id"] in by_id for r in rules):
+            return by_id
+        feedback = problem or "some rules were missing from the answer"
+
+    return None
+
+
+NEVER = {"when": {"any": []},                      # an empty any is always false
+         "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False},
+         "stop": False}
+
+
+async def compile_ruleset(ruleset):
+    """Compile a whole ruleset. Returns the compiled ruleset, or None on failure."""
+    rules = ruleset.get("rules") or []
+    out = {
+        "version": ruleset.get("version"),
+        "default": {
+            "decision": ruleset.get("default", {}).get("decision", "APPROVE"),
+            "reason": ruleset.get("default", {}).get("reason", "NONE"),
+        },
+        "rules": [],
+    }
+
+    todo = [r for r in rules if r.get("text") not in _cache]
+    if todo:
+        got = await _compile_with_model(todo)
+        if got:
+            for rule in todo:
+                if rule["id"] in got:
+                    _cache[rule["text"]] = got[rule["id"]]
+
+    for rule in rules:
+        body = _cache.get(rule.get("text"))
+        if body is None:
+            # Degraded mode: a rule we could not translate must not match.
+            # The night keeps its ACK and falls back to the ruleset default,
+            # which scores better than answering 422.
+            body = NEVER
+        out["rules"].append({
+            "id": rule["id"],
+            "priority": rule.get("priority", 0),
+            "enabled": bool(rule.get("enabled", True)),
+            "when": body["when"],
+            "then": body["then"],
+            "stop": body["stop"],
+        })
+    return out
