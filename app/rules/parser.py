@@ -127,6 +127,11 @@ COUNT_INTRO = re.compile(
     r"\b(?:two|three|four|five)\s+things\s+(?:come together|are true|"
     r"happen together|align)?\s*:", re.I)
 NOT_GROUP_RE = re.compile(r"\bit is not the case that\b\s*", re.I)
+# "An empty list or group is said as one, with what it gives."
+EMPTY_ALL = re.compile(r"all of an empty list of conditions", re.I)
+EMPTY_ANY = re.compile(r"any (?:one )?of an empty list of conditions", re.I)
+BOTH_RE = re.compile(r"\bboth\b", re.I)
+AND_AFTER = re.compile(r",?\s+and\s+", re.I)
 
 # Protect quoted strings and parenthesised keyword hints from splitting.
 QUOTE_RE = re.compile(r'"[^"]*"')
@@ -163,13 +168,25 @@ def _unmask(text, store):
     return re.sub(r"\x00(\d+)\x00", give, text)
 
 
-def _split(masked, pattern):
+def _split(masked, pattern, skip=()):
     parts, last = [], 0
     for m in pattern.finditer(masked):
+        if m.start() in skip:
+            continue
         parts.append(masked[last:m.start()])
         last = m.end()
     parts.append(masked[last:])
     return [p for p in (p.strip() for p in parts) if p]
+
+
+def _bound_ands(masked):
+    """Offsets of each "and" that belongs to a "both ... and ..." group."""
+    taken = set()
+    for m in BOTH_RE.finditer(masked):
+        nxt = AND_AFTER.search(masked, m.end())
+        if nxt:
+            taken.add(nxt.start())
+    return taken
 
 
 def _children(pieces, store, depth):
@@ -190,6 +207,11 @@ def parse_condition(text, depth=1):
         return None
 
     masked, store = _mask(text)
+
+    if EMPTY_ANY.search(masked):
+        return {"any": []}
+    if EMPTY_ALL.search(masked):
+        return {"all": []}
 
     m = NOT_GROUP_RE.search(masked)
     if m:
@@ -213,8 +235,23 @@ def parse_condition(text, depth=1):
 
     # "and" binds looser than "or", so split it first: that makes
     # "A, and B, and either C or D" into all[A, B, any[C, D]].
+    # "both ..." / "either ..." opens a group right here.
+    opener = re.match(r"(both|either)\s+", masked, re.I)
+    if opener:
+        rest = masked[opener.end():]
+        pattern = AND_SPLIT if opener.group(1).lower() == "both" else OR_SPLIT
+        key = "all" if opener.group(1).lower() == "both" else "any"
+        pieces = _split(rest, pattern, skip=_bound_ands(rest))
+        if len(pieces) > 1:
+            kids = _children(pieces, store, depth)
+            if kids and len(kids) > 1:
+                return {key: kids}
+            if kids and len(kids) == 1:
+                return kids[0]
+
+    bound = _bound_ands(masked)
     for pattern, key in ((AND_SPLIT, "all"), (OR_SPLIT, "any")):
-        pieces = _split(masked, pattern)
+        pieces = _split(masked, pattern, skip=bound if pattern is AND_SPLIT else ())
         if len(pieces) > 1:
             kids = _children(pieces, store, depth)
             if kids and len(kids) > 1:
@@ -280,7 +317,8 @@ OPS = [
                        r"(?:ago )?or less" % NUM, re.I), "one"),
     ("gt", re.compile(r"(?:is )?more than\s+(?P<v>%s)" % NUM, re.I), "one"),
     ("lt", re.compile(r"(?:is )?(?:less than|under)\s+(?P<v>%s)" % NUM, re.I), "one"),
-    ("eq", re.compile(r"(?:is|equals|is equal to)\s+(?P<v>.+)$", re.I), "one"),
+    ("eq", re.compile(r"(?:equals|is equal to)\s+(?P<v>.+)$", re.I), "one"),
+    ("eq", re.compile(r"\bis\s+(?P<v>.+)$", re.I), "one"),
 ]
 
 QUOTED = re.compile(r'"([^"]*)"')

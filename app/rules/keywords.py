@@ -202,7 +202,7 @@ BUILTIN_SAYS = {
     "txn.hour": "the hour a clock in Dhaka showed when the event happened",
     "txn.geo_is_home": "whether the place where this event was made is exactly the customer's usual city or district",
     "txn.amount_pct_of_monthly_avg": "the amount as a percentage of the customer's average monthly outgoing amount",
-    "counterparty.is_new": "whether this is a transfer to a payee this customer has never paid before",
+    "counterparty.is_new": "whether this is a transfer to a new payee this customer has never paid before",
     "counterparty.first_seen_days": "how many days ago the customer first paid this payee",
     "counterparty.confirmed_fraud": "whether the bank's analysts have confirmed this payee as a fraudster",
     "counterparty.mins_since_beneficiary_add": "full minutes since this customer added this payee as a beneficiary",
