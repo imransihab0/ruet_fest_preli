@@ -1,0 +1,27 @@
+# Render's free tier sleeps a service after ~15 minutes without inbound
+# traffic, and a cold start on 0.1 CPU takes 20-40 s - long enough to blow the
+# grader's 8 s limit on a night's first event. This pings /health so the
+# instance stays awake for the whole evaluation window.
+#
+# GitHub's scheduler can run a cron late under load, so each run also pings a
+# few times spread over several minutes, and an external uptime monitor is
+# still worth pointing at /health as the primary.
+name: keepalive
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /health
+        run: |
+          URL="${{ vars.SERVICE_URL || 'https://night-watch-edjh.onrender.com' }}"
+          for i in 1 2 3 4; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 60 "$URL/health" || echo 000)
+            echo "$(date -u '+%F %T') attempt $i -> $code"
+            [ "$i" -lt 4 ] && sleep 70 || true
+          done
