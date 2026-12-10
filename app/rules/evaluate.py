@@ -1,12 +1,13 @@
 """Compiled-rule evaluation (Rule Language sections 1.3-1.4, Problem Statement 10.2 step 4).
 
-Two readings of the spec are encoded here, both deliberate:
+Per the organisers' clarification:
 
-* **Later matches override earlier ones.** ``stop`` ("no later rule is
-  evaluated") would be meaningless if the first match always won, so a matching
-  rule sets the running outcome and a later match replaces it.
-* **``reason_codes`` collects every matched rule's reason, in evaluation
-  order** ("From the matched rules ... Order matters."), de-duplicated.
+* **The strictest decision among the matched rules wins**: DECLINE > HOLD >
+  APPROVE. Evaluation order decides only ``matched_rules`` and where a ``stop``
+  rule cuts evaluation short, never which decision applies.
+* **``reason_codes`` carries reasons only from matched rules whose decision is
+  that winning decision**, in evaluation order and de-duplicated - not from
+  every matched rule.
 
 Facts are collected without short-circuiting: Night 0 echoes
 ``f.out_count_10m`` from a rule whose ``any`` group evaluated false, so every
@@ -15,6 +16,10 @@ fact an enabled rule mentions is computed even when evaluation never needed it.
 from .. import features as feat
 from .keywords import FEATURES, MISSING
 from .ops import apply_op
+
+
+# DECLINE is strictest, APPROVE weakest.
+SEVERITY = {"APPROVE": 1, "HOLD": 2, "DECLINE": 3}
 
 
 def rule_order(rules):
@@ -92,31 +97,38 @@ def evaluate(ruleset, event, night):
     for name in echo_names:
         cache.get(name)
 
-    matched = []
-    reasons = []
-    decision = ruleset["default"]["decision"]
-    freeze = False
+    matched = []          # every matched id, in evaluation order
+    hits = []             # their outcomes, in the same order
+    freeze_any = False
 
     for rule in ordered:
         if not eval_cond(rule.get("when"), cache):
             continue
         matched.append(rule["id"])
         then = rule["then"]
-        decision = then["decision"]
+        hits.append(then)
         # Step 6 asks whether *any* matched DECLINE rule wants a freeze.
         if then["decision"] == "DECLINE" and then.get("freeze"):
-            freeze = True
-        reason = then.get("reason", "NONE")
-        if reason not in reasons:
-            reasons.append(reason)
+            freeze_any = True
         if rule.get("stop"):
             break
 
-    if not matched:
+    if hits:
+        # The strictest decision wins, whatever order the rules matched in.
+        decision = max((h["decision"] for h in hits), key=lambda d: SEVERITY[d])
+        reasons = []
+        for then in hits:
+            if then["decision"] != decision:
+                continue          # only the winning decision contributes
+            reason = then.get("reason", "NONE")
+            if reason not in reasons:
+                reasons.append(reason)
+    else:
+        decision = ruleset["default"]["decision"]
         reasons = [ruleset["default"].get("reason", "NONE")]
 
     codes = [r for r in reasons if r != "NONE"] or ["NONE"]
-    freeze = freeze and decision == "DECLINE"
+    freeze = freeze_any and decision == "DECLINE"
 
     facts = {}
     for name in echo_names:

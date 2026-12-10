@@ -63,6 +63,19 @@ If a ruleset cannot be translated, its rules compile to an unsatisfiable
 condition (`{"any": []}`) rather than answering 422: the event keeps its ACK
 and decisions fall back to the ruleset default, which scores better.
 
+## Several matched rules
+
+Per the organisers' clarification, when more than one rule matches:
+
+* The **strictest decision wins**: `DECLINE` > `HOLD` > `APPROVE`. Evaluation
+  order decides only `matched_rules` and where a `stop` rule cuts evaluation
+  short - never which decision applies.
+* `reason_codes` carries reasons only from matched rules whose decision **is**
+  that winning decision, in evaluation order, de-duplicated.
+* `matched_rules` still lists every matched rule, in evaluation order.
+* A `freeze` applies when the winning decision is `DECLINE` and any matched
+  `DECLINE` rule asked for one.
+
 ## Spec details that are easy to get wrong
 
 1. **Facts are computed without short-circuiting.** Night 0 echoes
@@ -81,8 +94,9 @@ and decisions fall back to the ruleset default, which scores better.
    verdict on a TRANSFER confirms its payee for the rest of the night whatever
    was decided about that transfer.
 8. **Window is `[t-W, t]` inclusive, on `ts`** - never `received_at`.
-9. **`received_at` is excluded from the idempotency hash**: a redelivered
-   duplicate plausibly carries a new one, and the spec says nothing uses it.
+9. **`received_at` is excluded from the idempotency hash.** The organisers
+   confirmed a duplicate is the same `session_id`, `seq` and payload *except*
+   that `received_at` may differ.
 10. **No fraud heuristics of our own.** The spec says they make answers wrong,
     and the Taka score is a ratio against the official rules.
 
@@ -107,6 +121,7 @@ tools/
   test_engine.py       engine vs the AST published in Rule Language 1.7
   test_parser.py       conventions + all three Night 0 wordings (21 cases)
   test_edges.py        parser trap cases and adversarial conventions (22 cases)
+  test_severity.py     several matched rules: strictest wins, reason filtering
   test_messy.py        duplicates, stale seqs, gaps, 30-way concurrency, validation
   test_ledger.py       holds, capacity, freeze, verdicts, INTERNAL credit
   keepalive.sh         pings /health so a free instance never sleeps
