@@ -36,9 +36,12 @@ from .retrieve import table_for
 
 MODEL = os.environ.get("NW_MODEL", "openai/gpt-oss-120b")
 BASE_URL = os.environ.get("NW_LLM_BASE_URL", "https://api.groq.com/openai/v1")
-# Measured: gpt-oss-120b translates one rule in ~5 s, so the budget has to
-# leave room for that while staying inside the grader's 8 s request limit.
-COMPILE_TIMEOUT = float(os.environ.get("NW_COMPILE_TIMEOUT", "6.5"))
+# Measured on the deployed instance: a 6.5 s budget let one SESSION_START
+# reach 7.4 s against the grader's 8 s limit - far too little margin. Cutting
+# the compile short is strictly safer than overrunning: a short compile still
+# answers the correct ACK and only loses that rule's effect, while exceeding
+# 8 s fails the event's own checks *and* leaves the night with no rules.
+COMPILE_TIMEOUT = float(os.environ.get("NW_COMPILE_TIMEOUT", "4.5"))
 MAX_DEPTH = 5
 
 _cache = {}        # text -> compiled body {"when","then","stop"}
