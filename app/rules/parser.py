@@ -107,10 +107,16 @@ def split_outcome(text):
 LEAD_RE = re.compile(
     r"^\s*(?:and\s+|,|\.|;)*\s*(?:if|when|where|whenever)\b\s*", re.I)
 TRAIL_RE = re.compile(r"[\s,.;]+$")
+# The desk states an empty list or group "as one, with what it gives": the
+# trailing "which is never/always true" explains the group, it is not a
+# condition of its own.
+EXPLAIN_RE = re.compile(
+    r",?\s*which (?:is|are) (?:never|always) true\b", re.I)
 
 
 def _clean(text):
     t = text.strip()
+    t = EXPLAIN_RE.sub("", t)
     t = LEAD_RE.sub("", t)
     t = re.sub(r"^\s*(?:and|or|then|that)\b\s*", "", t, flags=re.I)
     t = TRAIL_RE.sub("", t)
@@ -144,10 +150,11 @@ PAREN_RE = re.compile(r"\([^()]*\)")
 # fixed noun phrase ("city or district"), never at a join between conditions.
 _NOT_A_JOIN = r"(?!more\b|less\b|fewer\b|over\b|under\b|district\b|null\b)"
 
-AND_SPLIT = re.compile(r",?\s+and\s+(?:on top of (?:both of )?those\s+)?|,\s+", re.I)
+AND_SPLIT = re.compile(
+    r",?\s+and\s+(?:on top of (?:both of )?those\s+)?|,\s+(?!or\b|and\b)", re.I)
 OR_SPLIT = re.compile(r",?\s+or\s+" + _NOT_A_JOIN, re.I)
-ALL_ITEMS = re.compile(r",?\s+and\s+|,\s+", re.I)
-ANY_ITEMS = re.compile(r",?\s+or\s+" + _NOT_A_JOIN + r"|,\s+", re.I)
+ALL_ITEMS = re.compile(r",?\s+and\s+|,\s+(?!or\b|and\b)", re.I)
+ANY_ITEMS = re.compile(r",?\s+or\s+" + _NOT_A_JOIN + r"|,\s+(?!or\b|and\b)", re.I)
 
 
 def _mask(text):
@@ -266,7 +273,7 @@ def parse_condition(text, depth=1):
 # leaves
 # =============================================================================
 from .keywords import BOOL_FACTS, ENUM_VALUES  # noqa: E402
-from .retrieve import rank_all  # noqa: E402
+from .retrieve import alien_tokens, rank_all  # noqa: E402
 
 NUM = r"-?\d+"
 
@@ -364,6 +371,31 @@ def parse_list(text):
     return []
 
 
+SLUG_RE = re.compile(r"[a-z0-9]+")
+
+
+def undefined_slug(text):
+    """A rule may name something the table does not define, on purpose.
+
+    The spec says such a name "counts as missing" and must never be computed,
+    so emit a name no keyword matches. Every normal operator then reads it as
+    a false leaf, and is_missing reads it as true - exactly the required
+    semantics - while the rest of the condition still evaluates.
+    """
+    words = [w for w in SLUG_RE.findall(text.lower()) if w not in ("the", "a", "an", "is")]
+    return "undefined." + ("_".join(words[:5]) or "unknown")
+
+
+# A clause that both carries a word from outside the table's vocabulary and
+# matches nothing strongly is describing something the table does not define
+# ("a risk score", "the usual threshold"). Either signal alone is unreliable:
+# real desk prose uses ordinary words the table lacks ("latest", "times"), and
+# junk can still score ~3.8 on an incidental token. Requiring both, and
+# leaning towards accepting, keeps a real clause from being discarded - which
+# would be far more costly than missing an undefined one.
+MIN_SCORE_WITH_ALIEN = 6.0
+
+
 def resolve_fact(text, want_bool=False):
     ranked = rank_all(text, 6)
     if not ranked:
@@ -371,6 +403,8 @@ def resolve_fact(text, want_bool=False):
     best_score, best = ranked[0]
     if best_score <= 0:
         return None
+    if best_score < MIN_SCORE_WITH_ALIEN and alien_tokens(text):
+        return None              # names something the table does not define
     if want_bool:
         for s, name in ranked:
             if name in BOOL_FACTS:
@@ -422,30 +456,27 @@ def parse_leaf(text):
             continue
 
         if op == "is_missing":
-            fact = resolve_fact(rx.sub("", text))
-            return {"fact": fact, "op": "is_missing"} if fact else None
+            residue = rx.sub("", text)
+            fact = resolve_fact(residue) or undefined_slug(residue)
+            return {"fact": fact, "op": "is_missing"}
 
         tail = m.group("v")
         residue = (text[:m.start()] + " " + text[m.end():]).strip() or text
 
         if kind == "list":
             value = parse_list(tail)
-            fact = resolve_fact(residue)
-            if fact is None:
-                return None
             if not value and not EMPTY_LIST.search(tail):
                 return None
+            fact = resolve_fact(residue) or undefined_slug(residue)
             return {"fact": fact, "op": op, "value": value}
 
         value, found = parse_value(tail)
         fact = resolve_fact(residue)
-        if fact is None:
-            return None
-        if not found:
+        if not found and fact is not None:
             value, found = _enum_value(fact, tail)
         if not found:
             return None
-        return {"fact": fact, "op": op, "value": value}
+        return {"fact": fact or undefined_slug(residue), "op": op, "value": value}
 
     # No operator phrase at all. In order: a published enum value stated
     # literally ("sent by RTGS"), a quoted literal ("the merchant sells

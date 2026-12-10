@@ -27,10 +27,19 @@ WORD = re.compile(r"[a-z_]+|\d+")
 
 
 def _stem(t):
-    """Fold plurals: the desk says "1 outgoing payment" where the table says
-    "outgoing payments", and that must not decide which keyword wins."""
+    """Fold plurals and past tenses.
+
+    The desk says "1 outgoing payment" where the table says "outgoing
+    payments", and "the SIM was swapped" where the table says "last swapped" -
+    neither difference should decide which keyword wins. Doubled consonants
+    are collapsed so swapped->swap, logged->log, failed->fail.
+    """
+    if len(t) > 4 and t.endswith("ed"):
+        t = t[:-2]
+        if len(t) > 3 and t[-1] == t[-2]:
+            t = t[:-1]
     if len(t) > 3 and t.endswith("s") and not t.endswith("ss"):
-        return t[:-1]
+        t = t[:-1]
     return t
 
 
@@ -96,12 +105,27 @@ def score(name, text_tokens, text_numbers, counted=None):
             if "since" in text_tokens or "ago" in text_tokens:
                 s += 2.0
             else:
-                s -= 2.0
+                s -= 1.0
         if spec["inc"] and "counting" in text_tokens:
             s += 1.5
         elif not spec["inc"] and "counting" in text_tokens:
             s -= 1.5
     return s
+
+
+# Every content word the keyword table uses. A clause containing a word from
+# outside it is describing something the table does not define - "risk score",
+# "threshold", "over the past week" - which the spec says counts as missing.
+# This separates undefined concepts from real ones far more sharply than a
+# score threshold does: the best score for a real clause can be as low as 2.2
+# while junk can reach 3.8, but junk almost always carries an alien word.
+_VOCAB = set()
+for _toks in _INDEX.values():
+    _VOCAB |= _toks
+
+
+def alien_tokens(text):
+    return [t for t in tokens(text) if t not in _VOCAB]
 
 
 def _ranked(text, pool):

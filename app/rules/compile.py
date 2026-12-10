@@ -14,8 +14,10 @@ Three tiers, in order:
    which the spec requires ("a correct service always produces the same
    responses").
 2. **A model**, only for a text the parser could not fully resolve, and only
-   when ANTHROPIC_API_KEY is set. Optional by design: the service must run
-   unattended for 48 hours, and an API outage must not degrade a night.
+   when an API key is set. Optional by design: the service must run unattended
+   for 48 hours, and an API outage must not degrade a night. Reached over an
+   OpenAI-compatible endpoint (Ollama Cloud by default), so the provider and
+   model are swappable by environment variable alone.
 3. **An unsatisfiable rule**, if both fail - better than a 422, which would
    also lose that event's own checks.
 
@@ -32,24 +34,40 @@ from .keywords import DECISIONS, OPERATORS, REASONS
 from .parser import parse_rule_text
 from .retrieve import table_for
 
-MODEL = os.environ.get("NW_MODEL", "claude-haiku-4-5")
+MODEL = os.environ.get("NW_MODEL", "deepseek-v4.1-flash")
+BASE_URL = os.environ.get("NW_LLM_BASE_URL", "https://ollama.com/v1")
 COMPILE_TIMEOUT = float(os.environ.get("NW_COMPILE_TIMEOUT", "5.5"))
 MAX_DEPTH = 5
 
 _cache = {}        # text -> compiled body {"when","then","stop"}
 _client = None
+_client_tried = False
+
+
+def _api_key():
+    for name in ("OLLAMA_API_KEY", "NW_LLM_API_KEY", "OPENAI_API_KEY"):
+        key = os.environ.get(name)
+        if key:
+            return key
+    return None
 
 
 def _get_client():
-    global _client
-    if _client is None:
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            return None
-        try:
-            from anthropic import AsyncAnthropic
-            _client = AsyncAnthropic(max_retries=1)
-        except Exception:
-            return None
+    """Lazily build the client, so no key and no import cost unless tier 2 runs."""
+    global _client, _client_tried
+    if _client is not None:
+        return _client
+    if _client_tried:
+        return None
+    _client_tried = True
+    key = _api_key()
+    if not key:
+        return None
+    try:
+        from openai import AsyncOpenAI
+        _client = AsyncOpenAI(base_url=BASE_URL, api_key=key, max_retries=1)
+    except Exception:
+        return None
     return _client
 
 
@@ -198,14 +216,14 @@ async def _ask(client, texts, rules, feedback=None):
     if feedback:
         user += "\n\nYour previous answer was rejected: %s\nReturn corrected JSON." % feedback
 
-    resp = await client.messages.create(
+    resp = await client.chat.completions.create(
         model=MODEL,
         max_tokens=4096,
         temperature=0,
-        system=SYSTEM % table_for(texts),
-        messages=[{"role": "user", "content": user}],
+        messages=[{"role": "system", "content": SYSTEM % table_for(texts)},
+                  {"role": "user", "content": user}],
     )
-    return "".join(b.text for b in resp.content if b.type == "text")
+    return resp.choices[0].message.content or ""
 
 
 async def _compile_with_model(rules):

@@ -46,11 +46,12 @@ retrieval-and-mapping, not open-ended NLU.
    `f.card_cnt_5m` / `f.card_count_10m` / `f.card_txn_15m` differ *only* by
    window. Built-in facts and event fields are few, so they go in whole; only
    candidate features are retrieved.
-2. **Compile** (`app/rules/compile.py`) - one `claude-haiku-4-5` call per
-   ruleset at `temperature=0`, with the desk's conventions as the system
-   prompt. Haiku 4.5 is the current model that still accepts `temperature`,
-   and determinism matters: the spec requires identical responses for an
-   identical night.
+2. **Compile** (`app/rules/parser.py`) - the deterministic parser. Strip the
+   outcome, split the condition on grouping markers, then resolve each leaf
+   clause to (keyword, operator, value). No network, no key, exactly
+   reproducible - which the spec requires, since "a correct service always
+   produces the same responses". A model is tier 2 only, over an
+   OpenAI-compatible endpoint, for a text the parser cannot resolve.
 3. **Validate** - every compiled rule is checked structurally (operator/value
    type agreement, nesting depth, outcome enums, `freeze` only on `DECLINE`)
    before it is accepted. One retry feeds the error back. Unknown fact names
@@ -96,23 +97,31 @@ app/
   features.py          every f.* feature and built-in fact
   rules/
     keywords.py        the keyword table as data (drives retrieval AND computation)
-    retrieve.py        IDF candidate retrieval
-    compile.py         model call, AST validation, cache
+    retrieve.py        IDF keyword retrieval and scoring
+    parser.py          deterministic English -> AST parser (tier 1)
+    compile.py         tier orchestration, AST validation, cache
     evaluate.py        AST evaluation and the facts echo
     ops.py             leaf operator semantics
 tools/
   replay_night0.py     replays Night 0, diffs every graded field
   test_engine.py       engine vs the AST published in Rule Language 1.7
+  test_parser.py       conventions + all three Night 0 wordings (21 cases)
+  test_edges.py        parser trap cases and adversarial conventions (22 cases)
   test_messy.py        duplicates, stale seqs, gaps, 30-way concurrency, validation
+  test_ledger.py       holds, capacity, freeze, verdicts, INTERNAL credit
+  keepalive.sh         pings /health so a free instance never sleeps
 ```
 
 ## Running
 
 ```bash
 pip install -r requirements.txt
-export ANTHROPIC_API_KEY=...
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
+
+No API key is required. To enable the optional tier-2 fallback, set
+`OLLAMA_API_KEY` (and optionally `NW_MODEL` / `NW_LLM_BASE_URL`, which default
+to `deepseek-v4.1-flash` on `https://ollama.com/v1`).
 
 One worker is required: night state is in memory, and a second worker would
 split it.
