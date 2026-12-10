@@ -6,6 +6,34 @@ Real-time bank fraud decision engine for the BYTE CITY AI Hackathon
 `GET /health` -> `{"status":"ok"}`
 `POST /decide` -> one decision per event, synchronously.
 
+## Tech stack
+
+Python 3.11, FastAPI, uvicorn (single worker). All night state is in memory -
+no database, since nights are isolated and nothing persists across them.
+Deployed on Render (free plan, Singapore region, one instance).
+
+## AI tools and models used
+
+Disclosed per the rulebook's AI policy.
+
+**Coding assistant.** The service was built in this session with
+**Claude Code (Anthropic, Opus 5)** used as a pair programmer: design,
+implementation, the test suites, and deployment. Every design decision,
+spec interpretation and fix in this repository came out of that collaboration.
+
+**At runtime.** The rule compiler's optional tier 2 calls
+**`openai/gpt-oss-120b` via Groq** (OpenAI-compatible endpoint). It is a
+fallback only - it runs solely when the deterministic parser cannot read a
+rule text, and never on a money event. The service is fully functional with
+no API key at all, and in testing the parser handled every rule, so tier 2
+stayed dormant.
+
+**Evaluated and not used.** Ollama Cloud (`deepseek-v4.1-flash`) - no account
+credits; OpenRouter free pool (`gemma-4`, `nemotron-3`, and others) - returned
+HTTP 429 on nearly every call, too unreliable for a fallback. Groq
+`openai/gpt-oss-20b` scored 15/18 on our rule-translation eval against
+`gpt-oss-120b`'s 18/18, so the 120b was chosen.
+
 ## How it works
 
 The design turns on one observation: **rule compilation happens only on
