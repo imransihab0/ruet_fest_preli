@@ -120,8 +120,9 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
 No API key is required. To enable the optional tier-2 fallback, set
-`OLLAMA_API_KEY` (and optionally `NW_MODEL` / `NW_LLM_BASE_URL`, which default
-to `deepseek-v4.1-flash` on `https://ollama.com/v1`).
+`GROQ_API_KEY`. `NW_MODEL` and `NW_LLM_BASE_URL` default to
+`llama-3.3-70b-versatile` on `https://api.groq.com/openai/v1`; any
+OpenAI-compatible provider works by changing those two.
 
 One worker is required: night state is in memory, and a second worker would
 split it.

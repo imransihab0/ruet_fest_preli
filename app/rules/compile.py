@@ -16,8 +16,8 @@ Three tiers, in order:
 2. **A model**, only for a text the parser could not fully resolve, and only
    when an API key is set. Optional by design: the service must run unattended
    for 48 hours, and an API outage must not degrade a night. Reached over an
-   OpenAI-compatible endpoint (Ollama Cloud by default), so the provider and
-   model are swappable by environment variable alone.
+   OpenAI-compatible endpoint (Groq by default), so the provider and model are
+   swappable by environment variable alone.
 3. **An unsatisfiable rule**, if both fail - better than a 422, which would
    also lose that event's own checks.
 
@@ -34,8 +34,8 @@ from .keywords import DECISIONS, OPERATORS, REASONS
 from .parser import parse_rule_text
 from .retrieve import table_for
 
-MODEL = os.environ.get("NW_MODEL", "deepseek-v4.1-flash")
-BASE_URL = os.environ.get("NW_LLM_BASE_URL", "https://ollama.com/v1")
+MODEL = os.environ.get("NW_MODEL", "llama-3.3-70b-versatile")
+BASE_URL = os.environ.get("NW_LLM_BASE_URL", "https://api.groq.com/openai/v1")
 COMPILE_TIMEOUT = float(os.environ.get("NW_COMPILE_TIMEOUT", "5.5"))
 MAX_DEPTH = 5
 
@@ -45,7 +45,8 @@ _client_tried = False
 
 
 def _api_key():
-    for name in ("OLLAMA_API_KEY", "NW_LLM_API_KEY", "OPENAI_API_KEY"):
+    for name in ("GROQ_API_KEY", "NW_LLM_API_KEY", "OLLAMA_API_KEY",
+                 "OPENAI_API_KEY"):
         key = os.environ.get(name)
         if key:
             return key
@@ -73,7 +74,8 @@ def _get_client():
 
 SYSTEM = """You translate a bank risk desk's spoken fraud rules into exact JSON rules.
 
-Output JSON only: an array with one object per input rule, same order, each:
+Output JSON only, as {"rules": [ ... ]} with one object per input rule in the
+same order, each:
 {"id": <the rule's id>, "when": <condition>, "then": {"decision": ..., "reason": ..., "freeze": <bool>}, "stop": <bool>}
 
 condition is one of:
@@ -119,25 +121,38 @@ RULES:
 KEYWORD TABLE
 %s
 
-Return the JSON array and nothing else."""
+Return {"rules": [...]} and nothing else."""
+
+
+def _rules_of(parsed):
+    """Accept either a bare array or {"rules": [...]}."""
+    if isinstance(parsed, list):
+        return parsed
+    if isinstance(parsed, dict):
+        for key in ("rules", "result", "output"):
+            if isinstance(parsed.get(key), list):
+                return parsed[key]
+    return None
 
 
 def _extract_json(text):
-    text = text.strip()
+    text = (text or "").strip()
     if text.startswith("```"):
         text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
         text = re.sub(r"```\s*$", "", text).strip()
     try:
-        return json.loads(text)
+        return _rules_of(json.loads(text))
     except Exception:
         pass
-    start = text.find("[")
-    end = text.rfind("]")
-    if start != -1 and end > start:
-        try:
-            return json.loads(text[start:end + 1])
-        except Exception:
-            return None
+    for opener, closer in (("{", "}"), ("[", "]")):
+        start, end = text.find(opener), text.rfind(closer)
+        if start != -1 and end > start:
+            try:
+                got = _rules_of(json.loads(text[start:end + 1]))
+            except Exception:
+                continue
+            if got is not None:
+                return got
     return None
 
 
@@ -216,13 +231,20 @@ async def _ask(client, texts, rules, feedback=None):
     if feedback:
         user += "\n\nYour previous answer was rejected: %s\nReturn corrected JSON." % feedback
 
-    resp = await client.chat.completions.create(
-        model=MODEL,
-        max_tokens=4096,
-        temperature=0,
-        messages=[{"role": "system", "content": SYSTEM % table_for(texts)},
-                  {"role": "user", "content": user}],
-    )
+    kwargs = {
+        "model": MODEL,
+        "max_tokens": 4096,
+        "temperature": 0,
+        "messages": [{"role": "system", "content": SYSTEM % table_for(texts)},
+                     {"role": "user", "content": user}],
+    }
+    try:
+        resp = await client.chat.completions.create(
+            response_format={"type": "json_object"}, **kwargs)
+    except Exception:
+        # Not every provider or model accepts JSON mode; the extractor and the
+        # validator cover us either way.
+        resp = await client.chat.completions.create(**kwargs)
     return resp.choices[0].message.content or ""
 
 
@@ -253,7 +275,7 @@ async def _compile_with_model(rules):
 
         parsed = _extract_json(raw)
         if not isinstance(parsed, list):
-            feedback = "the answer was not a JSON array"
+            feedback = 'the answer was not {"rules": [...]}'
             continue
 
         by_id = {}
