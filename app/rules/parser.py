@@ -142,6 +142,10 @@ AND_AFTER = re.compile(r",?\s+and\s+", re.I)
 # Protect quoted strings and parenthesised keyword hints from splitting.
 QUOTE_RE = re.compile(r'"[^"]*"')
 PAREN_RE = re.compile(r"\([^()]*\)")
+# The contains_any convention is "contains any of these, ignoring case: ..." -
+# its comma is part of the fixed phrase, not a join between conditions.
+CONTAINS_RE = re.compile(
+    r"contains any of (?:these|the following)[^:]{0,40}:", re.I)
 
 # "and" / "or" that really join two conditions. The negative lookahead keeps
 # the boundary phrases "50000 Taka or more" and "1 or more" intact - splitting
@@ -151,10 +155,10 @@ PAREN_RE = re.compile(r"\([^()]*\)")
 _NOT_A_JOIN = r"(?!more\b|less\b|fewer\b|over\b|under\b|district\b|null\b)"
 
 AND_SPLIT = re.compile(
-    r",?\s+and\s+(?:on top of (?:both of )?those\s+)?|,\s+(?!or\b|and\b)", re.I)
+    r",?\s+and\s+(?:on top of (?:both of )?those\s+)?|,\s+(?!or\b|and\b|\x00)", re.I)
 OR_SPLIT = re.compile(r",?\s+or\s+" + _NOT_A_JOIN, re.I)
-ALL_ITEMS = re.compile(r",?\s+and\s+|,\s+(?!or\b|and\b)", re.I)
-ANY_ITEMS = re.compile(r",?\s+or\s+" + _NOT_A_JOIN + r"|,\s+(?!or\b|and\b)", re.I)
+ALL_ITEMS = re.compile(r",?\s+and\s+|,\s+(?!or\b|and\b|\x00)", re.I)
+ANY_ITEMS = re.compile(r",?\s+or\s+" + _NOT_A_JOIN + r"|,\s+(?!or\b|and\b|\x00)", re.I)
 
 
 def _mask(text):
@@ -166,6 +170,7 @@ def _mask(text):
 
     masked = QUOTE_RE.sub(take, text)
     masked = PAREN_RE.sub(take, masked)
+    masked = CONTAINS_RE.sub(take, masked)
     return masked, store
 
 
@@ -450,13 +455,29 @@ def parse_leaf(text):
                 leaf["value"] = value
             return leaf
 
-    for op, rx, kind in OPS:
+    best = None
+    for rank, (op, rx, kind) in enumerate(OPS):
         m = rx.search(text)
-        if not m:
+        if m is None:
             continue
+        if best is None:
+            best = (m, op, kind, rank)
+            continue
+        bm, _, _, brank = best
+        if m.start() >= bm.end():
+            best = (m, op, kind, rank)      # strictly later: it governs
+        elif bm.start() >= m.end():
+            pass                            # the kept one is later
+        elif rank < brank:
+            # Overlapping phrases ("no more than 100" contains "more than
+            # 100"), so the more specific pattern wins, not the later one.
+            best = (m, op, kind, rank)
+
+    if best is not None:
+        m, op, kind, _ = best
 
         if op == "is_missing":
-            residue = rx.sub("", text)
+            residue = (text[:m.start()] + " " + text[m.end():]).strip() or text
             fact = resolve_fact(residue) or undefined_slug(residue)
             return {"fact": fact, "op": "is_missing"}
 
