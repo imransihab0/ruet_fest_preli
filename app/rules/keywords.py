@@ -191,3 +191,80 @@ OPERATORS = frozenset((
     "eq", "neq", "gt", "gte", "lt", "lte", "in", "not_in",
     "contains_any", "is_missing",
 ))
+
+
+# --- prose for the non-feature keywords -------------------------------------
+# Features carry their own "says" text. Built-in facts and event fields need
+# the same so one scorer can rank every keyword in the table.
+
+BUILTIN_SAYS = {
+    "account.balance": "what the customer could still spend from the account just before this event, the available balance",
+    "txn.hour": "the hour a clock in Dhaka showed when the event happened",
+    "txn.geo_is_home": "whether the place where this event was made is exactly the customer's usual city or district",
+    "txn.amount_pct_of_monthly_avg": "the amount as a percentage of the customer's average monthly outgoing amount",
+    "counterparty.is_new": "whether this is a transfer to a payee this customer has never paid before",
+    "counterparty.first_seen_days": "how many days ago the customer first paid this payee",
+    "counterparty.confirmed_fraud": "whether the bank's analysts have confirmed this payee as a fraudster",
+    "counterparty.mins_since_beneficiary_add": "full minutes since this customer added this payee as a beneficiary",
+}
+
+EVENT_SAYS = {
+    "event.type": "the event type",
+    "event.amount": "the amount in whole Taka",
+    "event.account_id": "the customer's own account at the bank",
+    "event.customer.id": "the customer identifier",
+    "event.customer.segment": "the customer's segment, a student salaried business elderly expat family or general customer",
+    "event.customer.age_band": "the customer's age band, how old the customer is, aged",
+    "event.customer.account_age_days": "days since the customer's account was opened",
+    "event.customer.last_active_days": "days since the customer was last active before tonight",
+    "event.customer.avg_monthly_out": "the customer's average monthly outgoing amount in Taka",
+    "event.customer.home_geo": "the customer's usual city or district, their home",
+    "event.geo": "the place where this event was made, the city or district",
+    "event.device_id": "the device used",
+    "event.rail": "the rail the transfer was sent by, NPSB BEFTN RTGS or INTERNAL",
+    "event.memo": "the memo, the free text the customer wrote",
+    "event.counterparty.account_id": "the payee's account",
+    "event.counterparty.bank": "the payee's bank",
+    "event.counterparty.name": "the payee's name",
+    "event.counterparty.first_seen": "the date this customer first paid this payee",
+    "event.agent_id": "the MFS agent who paid the cash out",
+    "event.card_id": "the card used",
+    "event.merchant.id": "the merchant",
+    "event.merchant.category": "what the merchant sells",
+    "event.merchant.country": "the merchant's country",
+    "event.entry_mode": "how the card was used, online or at a point of sale",
+    "event.biller_category": "what kind of bill",
+    "event.source": "who paid the salary",
+    "event.source_country": "where the remittance came from",
+    "event.success": "whether the login worked or failed",
+    "event.old_device_id": "the device before the change",
+    "event.new_device_id": "the device after the change",
+    "event.method": "how the password was reset",
+    "event.beneficiary.account_id": "the account saved as a payee",
+    "event.beneficiary.bank": "the saved payee's bank",
+    "event.beneficiary.name": "the saved payee's name",
+    "event.ref_seq": "the seq of the earlier event the verdict is about",
+    "event.verdict": "the analysts' verdict, fraud or legit",
+}
+
+SAYS = {}
+SAYS.update(EVENT_SAYS)
+SAYS.update(BUILTIN_SAYS)
+for _k, _spec in FEATURES.items():
+    SAYS[_k] = _spec["says"]
+
+BOOL_FACTS = frozenset((
+    "txn.geo_is_home", "counterparty.is_new", "counterparty.confirmed_fraud",
+    "event.success",
+))
+
+# published enum values the desk may say in plain words
+ENUM_VALUES = {
+    "event.rail": ("NPSB", "BEFTN", "RTGS", "INTERNAL"),
+    "event.entry_mode": ("ONLINE", "POS"),
+    "event.verdict": ("FRAUD", "LEGIT"),
+    "event.customer.segment": ("STUDENT", "SALARIED", "BUSINESS", "ELDERLY",
+                               "EXPAT_FAMILY", "GENERAL"),
+    "event.customer.age_band": ("18-25", "26-35", "36-45", "46-59", "60+"),
+    "event.type": EVENT_TYPES,
+}

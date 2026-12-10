@@ -1,13 +1,27 @@
 """Turn the desk's spoken English into compiled rules.
 
-This is the only path that calls a model, and it runs only on SESSION_START and
-RULES_UPDATE - never on a money event. That is what keeps /decide fast: money
-events only walk an already-compiled AST.
+Compilation runs only on SESSION_START and RULES_UPDATE, never on a money
+event. That is what keeps /decide fast: money events only walk an
+already-compiled AST.
 
-Every compile is validated structurally before it is accepted, so a malformed
-answer is caught in microseconds instead of surfacing later as a wrong
-decision. temperature=0 keeps a given night's answers reproducible, which the
-spec requires.
+Three tiers, in order:
+
+1. **The deterministic parser** (``parser.py``). The desk's conventions are
+   rigid - a fixed phrase set for every operator, outcome and grouping,
+   numbers always in digits, string literals always quoted, and a closed
+   keyword table - so the texts parse without a model. This tier needs no
+   network, no key, and no wall-clock budget, and it is exactly reproducible,
+   which the spec requires ("a correct service always produces the same
+   responses").
+2. **A model**, only for a text the parser could not fully resolve, and only
+   when ANTHROPIC_API_KEY is set. Optional by design: the service must run
+   unattended for 48 hours, and an API outage must not degrade a night.
+3. **An unsatisfiable rule**, if both fail - better than a 422, which would
+   also lose that event's own checks.
+
+Every tier's output is validated structurally before it is accepted, so a
+malformed rule is caught in microseconds instead of surfacing later as a
+wrong decision.
 """
 import asyncio
 import json
@@ -15,6 +29,7 @@ import os
 import re
 
 from .keywords import DECISIONS, OPERATORS, REASONS
+from .parser import parse_rule_text
 from .retrieve import table_for
 
 MODEL = os.environ.get("NW_MODEL", "claude-haiku-4-5")
@@ -267,7 +282,19 @@ async def compile_ruleset(ruleset):
         "rules": [],
     }
 
-    todo = [r for r in rules if r.get("text") not in _cache]
+    # Tier 1: the deterministic parser.
+    todo = []
+    for rule in rules:
+        text = rule.get("text")
+        if text in _cache:
+            continue
+        body = parse_rule_text(text) if isinstance(text, str) else None
+        if body is not None and validate_body(body) is None:
+            _cache[text] = body
+        else:
+            todo.append(rule)
+
+    # Tier 2: a model, for whatever the parser could not read.
     if todo:
         got = await _compile_with_model(todo)
         if got:

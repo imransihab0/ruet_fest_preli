@@ -1,45 +1,49 @@
 """Keyword retrieval: the RAG layer over the keyword table.
 
 The table is a closed set, so translation is retrieval-and-mapping rather than
-open-ended NLU. Built-in facts and event fields are few and short, so they go
-into every prompt; the 49 features are the numerous, confusable ones, so only
-the best candidates for this text are retrieved.
+open-ended NLU. Scoring is IDF-weighted over the table's own prose: tokens
+unique to one row ("sim", "swapped", "beneficiary") identify a keyword, while
+tokens shared by half the table ("outgoing", "account") barely narrow anything.
 
-The strongest discriminator is the window number. The desk always states
-numbers in digits, exactly, and families like f.card_30m / f.card_cnt_5m /
-f.card_count_10m / f.card_txn_15m differ *only* by window, so matching the
-integers in the text against each feature's window separates them cleanly.
+The strongest discriminator for features is the window number. The desk always
+states numbers in digits, exactly, and families like f.card_30m / f.card_cnt_5m
+/ f.card_count_10m / f.card_txn_15m differ *only* by window.
 """
 import math
 import re
 
-from .keywords import BUILTIN_FACTS, EVENT_FIELDS, FEATURES
+from .keywords import BUILTIN_FACTS, EVENT_FIELDS, FEATURES, SAYS
 
 STOP = frozenset("""
 a an and as at be been before both by do does for from his her in into is it
 its of on or that the their them then this to was were when which with within
 you your not no if once come comes together three two one four all any either
-each more less least most than that's it's on top also already same this one
-minutes minute taka number count total largest different value values event
-events account customer payments payment made make sent send
+each more less least most than that's it's on top also already same
+minutes minute taka value values event
+events made make sent send still could what how
 """.split())
 
 WORD = re.compile(r"[a-z_]+|\d+")
 
 
+def _stem(t):
+    """Fold plurals: the desk says "1 outgoing payment" where the table says
+    "outgoing payments", and that must not decide which keyword wins."""
+    if len(t) > 3 and t.endswith("s") and not t.endswith("ss"):
+        return t[:-1]
+    return t
+
+
 def tokens(text):
-    return [t for t in WORD.findall(text.lower()) if t not in STOP]
+    return [_stem(t) for t in WORD.findall(text.lower()) if t not in STOP]
 
 
 def numbers_in(text):
     return {int(n) for n in re.findall(r"\d+", text)}
 
 
-_INDEX = {name: set(tokens(spec["says"])) for name, spec in FEATURES.items()}
+_INDEX = {name: set(tokens(says)) for name, says in SAYS.items()}
 
-# Inverse document frequency over the table itself: tokens unique to one row
-# ("sim", "swapped", "beneficiary") identify a keyword, while tokens shared by
-# half the table ("outgoing", "60") barely narrow anything down.
 _DF = {}
 for _toks in _INDEX.values():
     for _t in _toks:
@@ -48,38 +52,74 @@ _N = len(_INDEX)
 _IDF = {t: math.log(_N / (1.0 + df)) + 0.4 for t, df in _DF.items()}
 
 
-def score_feature(name, text_tokens, text_numbers):
-    spec = FEATURES[name]
-    score = sum(_IDF.get(t, 0.4) for t in (_INDEX[name] & text_tokens))
+# For a "number of different X" feature, X is what disambiguates two keywords
+# that count the same population from opposite ends - different devices per
+# customer (f.devices_60m) vs different customers per device (f.dev_people_60m).
+FIELD_NOUN = {
+    "device_id": "device", "customer_id": "customer", "account_id": "account",
+    "agent_id": "agent", "card_id": "card",
+}
+COUNTED_RE = re.compile(r"different\s+(\w+)", re.I)
 
-    window = spec["window"]
-    if window is not None:
-        if window in text_numbers:
-            score += 3.0
-        else:
-            # The desk states windows exactly, so a window the text never
-            # mentions is strong evidence against this keyword.
-            score -= 2.5
 
-    # metric words
-    if spec["metric"] == "nunique" and "different" in text_tokens:
-        score += 2.0
-    if spec["metric"] == "sum" and ("sum" in text_tokens or "amount" in text_tokens):
-        score += 1.0
-    if spec["metric"] == "mins_since" and "since" in text_tokens:
-        score += 2.0
-    return score
+def counted_noun(text):
+    m = COUNTED_RE.search(text)
+    return _stem(m.group(1).lower()) if m else None
+
+
+def score(name, text_tokens, text_numbers, counted=None):
+    overlap = _INDEX.get(name) or set()
+    s = sum(_IDF.get(t, 0.4) for t in (overlap & text_tokens))
+
+    spec = FEATURES.get(name)
+    if spec is not None:
+        window = spec["window"]
+        if window is not None:
+            if window in text_numbers:
+                s += 3.0
+            else:
+                # The desk states windows exactly, so a window the text never
+                # mentions is strong evidence against this keyword.
+                s -= 2.5
+        if spec["metric"] == "nunique":
+            if "different" in text_tokens:
+                s += 2.0
+            noun = FIELD_NOUN.get(spec["field"])
+            if counted is not None and noun is not None:
+                s += 3.0 if counted == noun else -3.0
+        if spec["metric"] == "sum" and "sum" in text_tokens:
+            s += 1.5
+        if spec["metric"] == "max" and "largest" in text_tokens:
+            s += 1.5
+        if spec["metric"] == "mins_since":
+            # The desk always says "minutes since" or "... ago" for these.
+            if "since" in text_tokens or "ago" in text_tokens:
+                s += 2.0
+            else:
+                s -= 2.0
+        if spec["inc"] and "counting" in text_tokens:
+            s += 1.5
+        elif not spec["inc"] and "counting" in text_tokens:
+            s -= 1.5
+    return s
+
+
+def _ranked(text, pool):
+    tt = set(tokens(text))
+    nums = numbers_in(text)
+    counted = counted_noun(text)
+    return sorted(((score(n, tt, nums, counted), n) for n in pool),
+                  key=lambda pair: (-pair[0], pair[1]))
+
+
+def rank_all(text, limit=8):
+    """Best-matching keywords of the whole table, for the parser."""
+    return [(s, n) for s, n in _ranked(text, SAYS)[:limit]]
 
 
 def candidates(text, limit=24):
-    """Best-matching feature keywords for one rule text."""
-    tt = set(tokens(text))
-    nums = numbers_in(text)
-    scored = sorted(
-        ((score_feature(n, tt, nums), n) for n in FEATURES),
-        key=lambda pair: (-pair[0], pair[1]),
-    )
-    return [n for score, n in scored[:limit] if score > 0]
+    """Best-matching feature keywords, for the compiler prompt."""
+    return [n for s, n in _ranked(text, FEATURES)[:limit] if s > 0]
 
 
 def table_for(texts, limit=24):
@@ -91,10 +131,10 @@ def table_for(texts, limit=24):
                 picked.append(name)
 
     lines = ["EVENT FIELDS (read from the current event):"]
-    lines += ["  %s" % k for k in EVENT_FIELDS]
+    lines += ["  %s - %s" % (k, SAYS[k]) for k in EVENT_FIELDS]
     lines.append("")
     lines.append("BUILT-IN FACTS:")
-    lines += ["  %s" % k for k in BUILTIN_FACTS]
+    lines += ["  %s - %s" % (k, SAYS[k]) for k in BUILTIN_FACTS]
     lines.append("")
     lines.append("FEATURES (candidates for these texts):")
     for name in sorted(picked):
